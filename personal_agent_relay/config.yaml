@@ -1,0 +1,28 @@
+name: Personal Agent Relay (local readiness)
+slug: personal_agent_relay
+version: "0.0.1"
+description: "Experimental. Runs the guarded Relay inside the app only. No UI, provider links, or public access."
+arch:
+  - amd64
+  - aarch64
+stage: experimental
+startup: application
+boot: manual_only
+init: true
+timeout: 30
+tmpfs: true
+apparmor: true
+host_network: false
+host_pid: false
+host_ipc: false
+host_uts: false
+ingress: false
+full_access: false
+homeassistant_api: false
+hassio_api: false
+auth_api: false
+docker_api: false
+backup: cold
+backup_exclude:
+  - "*"
+

@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Authorize a Relay agent</title>
+{% if error %}<p>Request rejected.</p>{% else %}
+<h1>Authorize a Relay agent</h1>
+<p>Allow {{ application.name }} to connect as {{ relay_agent }}?</p>
+<p>This approval covers only the Relay permissions listed here. It does not grant calendar access.</p>
+<ul>{% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}</ul>
+<form method="post">
+{% csrf_token %}
+{% for field in form.hidden_fields %}{{ field }}{% endfor %}
+<button name="allow" value="true">Approve</button>
+<button name="deny" value="true">Deny</button>
+</form>{% endif %}

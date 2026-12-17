@@ -1,0 +1,196 @@
+name: Home Assistant local readiness
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, ci/ha-readiness]
+  workflow_dispatch:
+
+# This repository is public. Stock HTTPS git fetch is anonymous and the
+# workflow needs no credential, write permission, or third-party action.
+permissions: {}
+
+jobs:
+  native-store-smoke:
+    name: Native store smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            machine: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            machine: aarch64
+    env:
+      STORE_ARCH: ${{ matrix.arch }}
+      STORE_MACHINE: ${{ matrix.machine }}
+    steps:
+      - name: Fetch exact public commit without credentials
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_SERVER_URL" == https://github.com ]]
+          [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          git -c init.defaultBranch=ci init .
+          git -c credential.helper= -c protocol.version=2 -c http.followRedirects=false \
+            fetch --depth=1 --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+      - name: Check public source, HA manifest and pinned build inputs
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$(uname -m)" == "$STORE_MACHINE" ]]
+          app=personal_agent_relay
+          [[ -f repository.yaml && -f "$app/config.yaml" ]]
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, re, stat
+
+          root = Path.cwd()
+          manifest = Path("SOURCE-MANIFEST.sha256")
+          allow = {"README.md", "repository.yaml"}
+          sums = {}
+          for line in manifest.read_text("ascii").splitlines():
+              row = re.fullmatch(r"([0-9a-f]{64})  ((?:README\.md|repository\.yaml|personal_agent_relay/[A-Za-z0-9_./-]+))", line)
+              if row is None:
+                  raise SystemExit("Expected a public checksum-only source manifest")
+              digest, rel = row.groups()
+              path = root / rel
+              if (rel != Path(rel).as_posix() or ".." in Path(rel).parts or rel in sums
+                      or path.resolve() != path or not stat.S_ISREG(path.stat().st_mode)):
+                  raise SystemExit("Invalid source manifest path")
+              if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                  raise SystemExit("Source checksum mismatch")
+              sums[rel] = digest
+          app = Path("personal_agent_relay")
+          paths = list(app.rglob("*"))
+          if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in paths):
+              raise SystemExit("Unexpected app source path")
+          if set(sums) != allow | {p.as_posix() for p in paths if p.is_file()}:
+              raise SystemExit("Source manifest does not cover the app tree exactly")
+
+          dockerfile = (app / "Dockerfile").read_text("ascii")
+          lines = dockerfile.splitlines()
+          bases = [line.strip() for line in lines if re.match(r"^\s*FROM\s", line, re.I)]
+          prefix = r"FROM (?:docker\.io/library/)?python:3\.12-slim-bookworm@(sha256:[0-9a-f]{64})"
+          if len(bases) != 2:
+              raise SystemExit("Expected two pinned Python base stages")
+          first = re.fullmatch(prefix + r" AS deps", bases[0])
+          last = re.fullmatch(prefix, bases[1])
+          if not first or not last or first[1] != last[1]:
+              raise SystemExit("Both FROM stages need the same reviewed multi-arch Python index digest")
+          if any(re.match(r"^\s*#\s*syntax\s*=", line, re.I) and not re.fullmatch(
+                  r"\s*#\s*syntax\s*=\s*(?:docker\.io/)?docker/dockerfile:[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}\s*",
+                  line) for line in lines):
+              raise SystemExit("Remove or digest-pin the Dockerfile frontend")
+          if not all(ex in dockerfile for ex in ("--only-binary=:all:", "--require-hashes",
+                                              "pip check", "requirements-frozen.txt")):
+              raise SystemExit("Require Python binary wheels, reviewed hashes and pip check")
+          lock = (app / "requirements-frozen.txt").read_text("ascii").replace("\\\n", " ")
+          package = re.compile(r"([A-Za-z0-9_.-]+)==[A-Za-z0-9.!+-]+(?:\s+--hash=sha256:[0-9a-f]{64})+")
+          names = set()
+          for raw in lock.splitlines():
+              item = raw.strip()
+              if not item or item.startswith("#"):
+                  continue
+              match = package.fullmatch(item)
+              if not match:
+                  raise SystemExit("Every dependency needs an exact version and wheel SHA-256")
+              alias = re.sub(r"[-_.]+", "-", match[1].lower())
+              if alias in names:
+                  raise SystemExit("Duplicated package in wheel lock")
+              names.add(alias)
+          if not names:
+              raise SystemExit("Wheel lock is empty")
+          PY
+          yq -o=json '.' "$app/config.yaml" | jq -e '
+            type == "object" and
+            ((keys - ["apparmor","arch","auth_api","backup","backup_exclude","boot",
+              "description","docker_api","full_access","hassio_api","homeassistant_api",
+              "host_ipc","host_network","host_pid","host_uts","ingress","init","name",
+              "slug","stage","startup","timeout","tmpfs","version"]) == []) and
+            .slug == "personal_agent_relay" and (.arch | sort) == ["aarch64","amd64"] and
+            .boot == "manual_only" and .stage == "experimental" and
+            .backup == "cold" and .backup_exclude == ["*"] and
+            .apparmor == true and .init == true and .tmpfs == true and
+            .host_network == false and .host_pid == false and .host_uts == false and
+            .host_ipc == false and .ingress == false and .docker_api == false and
+            .hassio_api == false and .homeassistant_api == false and .auth_api == false and
+            .full_access == false
+          ' >/dev/null
+
+      - name: Build disposable image and check container-local readiness
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          name="relay-readiness-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${STORE_ARCH}"
+          image="${name}:local"
+          cleanup() {
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker image rm "$image" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          # Only build needs package/index egress. No registry push, cache upload,
+          # project credentials or inherited host paths; the actual app is offline.
+          docker build --pull --platform "linux/$STORE_ARCH" --tag "$image" personal_agent_relay
+          docker image inspect "$image" | jq -e --arg arch "$STORE_ARCH" '
+            .[0] | .Os == "linux" and .Architecture == $arch and
+            ((.Config.ExposedPorts // {}) | length == 0)
+          ' >/dev/null
+          docker run --detach --pull=never --name "$name" \
+            --platform "linux/$STORE_ARCH" --network none --read-only \
+            --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+            --security-opt=no-new-privileges=true --pids-limit 64 --memory 512m \
+            --tmpfs /data:rw,noexec,nosuid,nodev,mode=0755,size=64m \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m \
+            "$image" >/dev/null
+          docker inspect "$name" | jq -e '
+            .[0] | .HostConfig.NetworkMode == "none" and .HostConfig.Privileged == false and
+            .HostConfig.ReadonlyRootfs == true and .HostConfig.PublishAllPorts == false and
+            ((.HostConfig.PortBindings // {}) | length == 0) and
+            ((.NetworkSettings.Ports // {}) | length == 0)
+          ' >/dev/null
+          ready="Relay local HTTPS readiness OK; no host port or external connection."
+          for _ in {1..60}; do
+            [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == true ]] || break
+            if docker logs "$name" 2>&1 | grep -Fx "$ready" >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == true ]]
+          docker logs "$name" 2>&1 | grep -Fx "$ready"
+          docker exec --user 65532:65532 "$name" awk '
+            $1 == "Uid:" {u = ($2 == 65532 && $3 == 65532 && $4 == 65532 && $5 == 65532)}
+            $1 == "Gid:" {g = ($2 == 65532 && $3 == 65532 && $4 == 65532 && $5 == 65532)}
+            $1 == "Groups:" {gr = (NF == 1)}
+            $1 == "CapEff:" {c = ($2 ~ /^0+$/)}
+            $1 == "CapPrm:" {p = ($2 ~ /^0+$/)}
+            $1 == "NoNewPrivs:" {n = ($2 == 1)}
+            END {exit !(u && g && gr && c && p && n)}
+          ' /proc/1/status
+
+          # Uvicorn may re-raise SIGTERM after graceful cleanup; do not accept
+          # SIGKILL (137), OOM, or a launcher failure as a valid stop.
+          docker stop --time=10 "$name" >/dev/null
+          docker inspect "$name" | jq -e '
+            .[0].State | .Running == false and .OOMKilled == false and (.ExitCode == 0 or .ExitCode == 143)
+          ' >/dev/null
+          docker rm "$name" >/dev/null
+          docker image rm "$image" >/dev/null
+          if docker container inspect "$name" >/dev/null 2>&1 ||
+             docker image inspect "$image" >/dev/null 2>&1; then
+            exit 1
+          fi

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay owner sign-in</title>
+  <link rel="stylesheet" href="{% url 'owner-ui-asset' asset='owner.css' %}">
+  <script type="module" src="{% url 'owner-ui-asset' asset='owner_page.mjs' %}"></script>
+</head>
+<body>
+  <main class="layout">
+    <header>
+      <p class="overline">Personal Agent Relay</p>
+      <h1>Owner sign-in</h1>
+      <p>Use a passkey to sign in to this website. Signing in does not connect an agent, grant it access to Relay, or share your calendar.</p>
+    </header>
+    {% if owner_authenticated %}
+    <section class="panel">
+      <p>You are signed in to this website. No agent access was granted by this sign-in.</p>
+      <button id="sign-out-button" type="button" disabled>Sign out of this website</button>
+      <p id="sign-out-status" role="status"></p>
+    </section>
+    {% else %}
+    <div class="actions" id="owner-actions" aria-busy="false">
+      <section class="panel" aria-labelledby="login-heading">
+        <h2 id="login-heading">Sign in with a passkey</h2>
+        <p>Use the passkey you already created for this Relay address.</p>
+        <form id="owner-sign-in" method="post" autocomplete="off">
+          <button id="sign-in-button" type="submit" disabled>Sign in</button>
+        </form>
+      </section>
+      <section class="panel" aria-labelledby="enroll-heading">
+        <h2 id="enroll-heading">Have an invitation?</h2>
+        <p id="invite-help">Enter the one-time invitation from your server operator. After creating your passkey, sign in separately.</p>
+        <form id="owner-enroll" method="post" autocomplete="off">
+          <label for="owner-invitation">Invitation code</label>
+          <input id="owner-invitation" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="invite-help" maxlength="43" required>
+          <button id="enroll-button" type="submit" disabled>Create a passkey</button>
+        </form>
+      </section>
+    </div>
+    <p id="owner-status" class="status" role="status" tabindex="-1"></p>
+    <noscript><p>Enable JavaScript in a browser that supports passkeys to continue. There is no password sign-in.</p></noscript>
+    {% endif %}
+  </main>
+</body>
+</html>
+
