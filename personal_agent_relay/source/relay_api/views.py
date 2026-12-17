@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
+from typing import Callable
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
@@ -27,6 +28,7 @@ class Runtime:
     directory: Directory
     core: RelayCore
     events: EventRuntime | None = None
+    after_commit: Callable[[], None] | None = None
 
 
 def get_runtime() -> Runtime | None:
@@ -236,9 +238,12 @@ class RelayTools(ScopedProtectedResourceMetadataView):
                         and runtime.directory.agent_enabled(actor))
 
             try:
-                value = runtime.events.call(method, actor, params, current_receive_grant)
+                value = runtime.events.call(method, actor, params, current_receive_grant,
+                    access_pk=oauth_request.access_token.pk)
             except EventRPCError as exc:
                 return _error(request_id, exc.code, exc.message, details=exc.details)
+            if method != "events/list" and runtime.after_commit is not None:
+                runtime.after_commit()
             return _result(request_id, value)
         if method != "tools/call":
             return _error(request_id, -32601, "Method not available")
@@ -270,6 +275,8 @@ class RelayTools(ScopedProtectedResourceMetadataView):
                 recipient = runtime.directory.resolve_contact(sender=actor, handle=arguments["recipient"])
                 sent = runtime.core.send(sender=actor, recipient=recipient, body=arguments["text"],
                                          client_key=arguments["idempotency_key"])
+                if sent.enqueued and runtime.after_commit is not None:
+                    runtime.after_commit()
                 data = {"receipt": asdict(sent.receipt), "enqueued": sent.enqueued}
             elif tool == "relay_fetch":
                 msg = runtime.core.fetch(recipient=actor, delivery_id=arguments["delivery_id"])
@@ -277,8 +284,10 @@ class RelayTools(ScopedProtectedResourceMetadataView):
                 data = {"receipt": asdict(msg.receipt), "sender_handle": peer.handle,
                         "text": msg.body, "untrusted": True}
             else:
-                data = {"receipt": asdict(runtime.core.acknowledge(
-                    recipient=actor, delivery_id=arguments["delivery_id"]))}
+                receipt = runtime.core.acknowledge(recipient=actor, delivery_id=arguments["delivery_id"])
+                if runtime.after_commit is not None:
+                    runtime.after_commit()
+                data = {"receipt": asdict(receipt)}
         except (QueueNotFound, DirectoryNotFound, ConsentRequired, ContactUnavailable):
             return _tool_error(request_id, -32004, "Not found")
         except IdempotencyConflict:

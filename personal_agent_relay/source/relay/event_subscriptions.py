@@ -92,6 +92,8 @@ class DeliveryRoute:
     recipient: Agent = field(repr=False)
     target: CallbackTarget = field(repr=False)
     signing_secret: str = field(repr=False)
+    generation: bytes = field(repr=False)
+    authority: str = field(default="", repr=False)
 
 
 _SCHEMA = """
@@ -270,10 +272,11 @@ class DotSubscriptionRegistry:
         nonce = secrets.token_bytes(12)
         return nonce, self._cipher.encrypt(nonce, _canonical(*values), aad)
 
-    def _unseal(self, nonce: bytes, sealed: bytes, aad: bytes, count: int) -> tuple[str, ...]:
+    def _unseal(self, nonce: bytes, sealed: bytes, aad: bytes, count: int | tuple[int, ...]) -> tuple[str, ...]:
         try:
             values = json.loads(self._cipher.decrypt(nonce, sealed, aad))
-            if not isinstance(values, list) or len(values) != count or any(type(v) is not str for v in values):
+            lengths = (count,) if type(count) is int else count
+            if not isinstance(values, list) or len(values) not in lengths or any(type(v) is not str for v in values):
                 raise ValueError
             return tuple(values)
         except (InvalidTag, ValueError, TypeError):
@@ -304,11 +307,13 @@ class DotSubscriptionRegistry:
     def begin(
         self, *, actor: Agent, url: str, signing_secret: str, event: str = DOT_EVENT_NAME,
         arguments: dict | None = None, cursor: str | None = None, mode: str = "webhook",
-        ttl_ms: int | None = None,
+        ttl_ms: int | None = None, authority: str = "",
     ) -> ChallengeTicket:
         """Create a durable, scoped, short-lived challenge before calling transport."""
         self._authorize(actor)
         ttl = self._shape(event, arguments, cursor, mode, ttl_ms)
+        if type(authority) is not str or authority and _CHALLENGE_ID.fullmatch(authority) is None:
+            raise InvalidSubscription("invalid subscription authority")
         if not isinstance(signing_secret, str) or not signing_secret.startswith("whsec_") or len(signing_secret) > 94:
             raise InvalidSubscription("invalid signing key")
         # Charge before destination resolution so invalid requests cannot bypass
@@ -340,7 +345,7 @@ class DotSubscriptionRegistry:
             grant_expiry = now + ttl
             deadline = min(now + CHALLENGE_TTL_SECONDS * 1_000, grant_expiry)
             nonce, seal = self._seal(
-                (canonical, signing_secret, verification.challenge),
+                (canonical, signing_secret, verification.challenge, authority),
                 self._aad("candidate-v1", actor, subscription_id, grant_expiry, challenge_id, (now, deadline)),
             )
             db.execute(
@@ -389,11 +394,13 @@ class DotSubscriptionRegistry:
                     ref, expiry = row["subscription_id"], row["grant_expires_ms"]
                     times = row["issued_ms"], row["deadline_ms"]
                     try:
-                        canonical, secret, expected = self._unseal(
+                        parts = self._unseal(
                             row["nonce"], row["sealed"],
                             self._aad("candidate-v1", actor, ref, expiry, ticket_id, times),
-                            3,
+                            (3, 4),
                         )
+                        canonical, secret, expected = parts[:3]
+                        authority = parts[3] if len(parts) == 4 else ""
                     except SubscriptionUnavailable:
                         pass
                     else:
@@ -405,7 +412,7 @@ class DotSubscriptionRegistry:
                                 capacity_denied = True
                             else:
                                 nonce, sealed = self._seal(
-                                    (canonical, secret), self._aad("active-v1", actor, ref, expiry),
+                                    (canonical, secret, authority), self._aad("active-v1", actor, ref, expiry),
                                 )
                                 result = db.execute(
                                     """INSERT INTO relayevent_subscriptions VALUES(?,?,?,?,?,?)
@@ -430,12 +437,13 @@ class DotSubscriptionRegistry:
         verify: Callable[[CallbackTarget, PreparedPost], VerificationResponse],
         event: str = DOT_EVENT_NAME, arguments: dict | None = None,
         cursor: str | None = None, mode: str = "webhook", ttl_ms: int | None = None,
+        authority: str = "",
     ) -> Subscription:
         """Compose the handshake with an injected, bounded, address-pinned verifier."""
         if not callable(verify):
             raise ValueError("verification transport is required")
         ticket = self.begin(actor=actor, url=url, signing_secret=signing_secret, event=event,
-                            arguments=arguments, cursor=cursor, mode=mode, ttl_ms=ttl_ms)
+                            arguments=arguments, cursor=cursor, mode=mode, ttl_ms=ttl_ms, authority=authority)
         try:
             # Never use unpinned DNS or redirects. This second check is for the
             # actual attempt; verifier must dial only its returned addresses.
@@ -467,7 +475,8 @@ class DotSubscriptionRegistry:
             ).fetchall()
         return tuple(Subscription(row["subscription_id"], row["expires_ms"]) for row in rows)
 
-    def resolve_for_delivery(self, *, actor: Agent, subscription_id: str) -> DeliveryRoute:
+    def resolve_for_delivery(self, *, actor: Agent, subscription_id: str,
+                             authority_allowed: Callable[[str], bool] | None = None) -> DeliveryRoute:
         """Worker-only live read; revalidate and pin the destination every time."""
         self._authorize(actor)
         if not isinstance(subscription_id, str) or _SUB_ID.fullmatch(subscription_id) is None:
@@ -477,9 +486,13 @@ class DotSubscriptionRegistry:
         if row is None:
             raise SubscriptionUnavailable("subscription unavailable")
         expiry = row["expires_ms"]
-        canonical, secret = self._unseal(
-            row["nonce"], row["sealed"], self._aad("active-v1", actor, subscription_id, expiry), 2,
+        parts = self._unseal(
+            row["nonce"], row["sealed"], self._aad("active-v1", actor, subscription_id, expiry), (2, 3),
         )
+        canonical, secret = parts[:2]
+        authority = parts[2] if len(parts) == 3 else ""
+        if authority_allowed is not None and (not authority or authority_allowed(authority) is not True):
+            raise SubscriptionUnavailable("subscription unavailable")
         target = self._target(canonical)
         if self._url(target) != canonical:
             raise CallbackRejected("callback destination denied")
@@ -487,7 +500,25 @@ class DotSubscriptionRegistry:
             current = self._owned_row(self._db, actor, subscription_id, self._clock())
         if current is None or current["nonce"] != row["nonce"] or not self._allowed(actor):
             raise SubscriptionUnavailable("subscription unavailable")
-        return DeliveryRoute(Subscription(subscription_id, expiry), actor, target, secret)
+        return DeliveryRoute(Subscription(subscription_id, expiry), actor, target, secret, row["nonce"], authority)
+
+    def delivery_route_current(self, route: DeliveryRoute, *, require_only: bool = False) -> bool:
+        """Check that a previously resolved route is still live; no DNS or unsealing."""
+        if type(route) is not DeliveryRoute or not self._allowed(route.recipient):
+            return False
+        with self._lock:
+            now = self._clock()
+            current = self._db.execute(
+                """SELECT nonce FROM relayevent_subscriptions AS r
+                   WHERE r.owner_id=? AND r.agent_id=? AND r.subscription_id=? AND r.expires_ms>?
+                   AND (NOT ? OR NOT EXISTS (
+                       SELECT 1 FROM relayevent_subscriptions AS sibling
+                       WHERE sibling.owner_id=r.owner_id AND sibling.agent_id=r.agent_id
+                             AND sibling.subscription_id!=r.subscription_id AND sibling.expires_ms>?
+                   ))""", (route.recipient.owner_id, route.recipient.agent_id,
+                            route.subscription.id, now, require_only, now)
+            ).fetchone()
+        return current is not None and hmac.compare_digest(current["nonce"], route.generation)
 
     def unsubscribe_matching(self, *, actor: Agent, url: str, event: str,
                              arguments: dict, mode: str = "webhook") -> bool:

@@ -17,3 +17,18 @@ class AgentBinding(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=("owner_ref", "agent_ref"),
                                                name="uniq_agent_binding")]
+
+
+class ReceiveWakeEntitlement(models.Model):
+    """One finite, non-bearer wake authorization, atomically minted with a code exchange."""
+    family = models.UUIDField(primary_key=True, editable=False)
+    binding = models.ForeignKey(AgentBinding, on_delete=models.CASCADE)
+    owner_ref = models.CharField(max_length=96)
+    agent_ref = models.CharField(max_length=96)
+    resource = models.CharField(max_length=512)
+    issued_at = models.DateTimeField()
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=models.Q(expires_at__gt=models.F("issued_at")), name="wake_deadline_after_issue")]

@@ -109,9 +109,11 @@ class StagingShell:
 
 
 @contextmanager
-def create_application(*, events: EventHooks | None = None,
+def create_application(*, events: EventHooks | None = None, after_commit=None,
                        clock_ms=lambda: time.time_ns() // 1_000_000):
     """Explicit assembly for synthetic ASGI harnesses. No listener use is implied."""
+    if after_commit is not None and not callable(after_commit):
+        raise ConfigurationRejected("invalid optional scheduler notifier")
     from django.conf import settings
     from django.core.asgi import get_asgi_application
 
@@ -124,8 +126,8 @@ def create_application(*, events: EventHooks | None = None,
         from relay_api.events import EventRuntime
         from relay_api.views import Runtime
 
-        event_runtime = None if state.hooks is None else EventRuntime(state.registry, state.hooks.verify)
-        app = StagingShell(state, django_app, Runtime(state.directory, state.core, event_runtime))
+        event_runtime = None if state.hooks is None else EventRuntime(state.registry, state.hooks.verify, state.hooks.subscription_authority)
+        app = StagingShell(state, django_app, Runtime(state.directory, state.core, event_runtime, after_commit))
         try:
             yield app
         finally:

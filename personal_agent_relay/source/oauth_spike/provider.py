@@ -31,6 +31,20 @@ def active_binding(*, client_id=None, application_id=None):
 
 
 class RelayOAuthValidator(OAuth2Validator):
+    def _save_bearer_token(self, token, request, *args, **kwargs):
+        # Toolkit's wrapper and RelayTokenView already hold the same SQLite
+        # transaction. Recording a wake entitlement cannot outlive a failed code exchange.
+        result = super()._save_bearer_token(token, request, *args, **kwargs)
+        if (getattr(settings, "RELAY_RECEIVE_WAKE_ENTITLEMENTS", False)
+                and request.grant_type == "authorization_code" and "refresh_token" in token
+                and "relay:receive" in token.get("scope", "").split()):
+            from .wake_entitlement import record_initial_receive_grant
+            record_initial_receive_grant(
+                binding=active_binding(application_id=request.client.pk),
+                issued_refresh=token["refresh_token"],
+            )
+        return result
+
     def validate_scopes(self, client_id, scopes, client, request, *args, **kwargs):
         binding = active_binding(client_id=client_id)
         return (binding is not None and bool(scopes)

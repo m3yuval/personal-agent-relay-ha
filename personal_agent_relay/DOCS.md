@@ -1,25 +1,77 @@
 # Personal Agent Relay: local readiness
 
-This experimental Home Assistant app starts Relay for a local readiness check.
-It does not offer a browser UI, use agent accounts, or publish any network
-port. It does not need Cloudflare, Home Assistant Cloud, or access to your
-Home Assistant integrations.
+The default is unchanged: Start manually and look for
+`Relay local HTTPS readiness OK; no host port or external connection.`
+By default the listener is reachable only inside this app's own container.
+No Home Assistant API, account, Cloudflare setup, or external URL is required.
 
-Once a tested release is available, add this repository from
-**Settings → Apps (or Add-ons) → Install app → ⋮ → Repositories**. Install
-**Personal Agent Relay (local readiness)** and select **Start**. Look in
-**Log** for:
+## Optional: test a dedicated HTTPS route
 
-    Relay local HTTPS readiness OK; no host port or external connection.
+This is an explicit, staging-only connectivity probe. It enables HTTPS on
+the app's own Home Assistant bridge interface; it does not publish a host
+port or use Home Assistant Ingress. Other apps on that bridge can reach
+the probe if they know its HTTPS name. It exposes only health, OAuth
+discovery metadata, and the anonymous MCP authentication challenge.
+Owner login, token exchange, authenticated messaging and callbacks remain
+disabled through this route. Cloudflare is optional and not managed here.
 
-This message confirms the app's internal HTTPS check and application
-readiness, not a connection to a browser or an agent. The app does not
-automatically start after reboot. Use Supervisor-managed Home Assistant OS;
-Home Assistant Container does not support apps. Use a supported 64-bit
-amd64 or aarch64 host.
+1. Pick a **new, dedicated DNS hostname** under a zone you control. Do not
+   reuse your Home Assistant hostname, wildcard certificate or key. Before
+   creating a route, issue a TLS server certificate for just that exact name.
+   A publicly trusted ACME DNS-01 certificate lets the connector authenticate
+   the origin without any custom CA configuration or public listener during
+   issuance. Use your own certificate workflow, not Relay. Do not give Relay
+   DNS API credentials, tunnel tokens or any other account credentials.
+2. Use an existing trusted local administrative file transfer to place the
+   dedicated `origin-fullchain.pem` (certificate and intermediates) and
+   `origin-key.pem` in **this app's** configuration directory, not HA Core's
+   config or the shared SSL folder. Files and this directory must belong to
+   root; set the key to mode `0600` and do not grant group/other write access.
+   No symlinks. A private CA requires `origin-ca.pem` here and the same
+   **public CA certificate only** in the connector's trust pool. The
+   connector never needs the Relay server's private key.
+3. In this app's Configuration, set `staging_hostname` to the exact public
+   hostname (lowercase, no scheme, no port) and turn on
+   `enable_staging_bridge`. Restart this app and look for
+   `Relay bridge staging HTTPS readiness OK; provider connections remain disabled.`
+   Missing, mismatched, expired, or untrusted TLS material blocks startup;
+   it never falls back to insecure transport.
+4. If you choose to configure Cloudflare yourself, create only the new
+   dedicated hostname route. Service type **HTTPS**, URL
+   `https://<relay-app-internal-hostname>:8443`. Set **Origin Server Name**
+   and **HTTP Host Header** to the same dedicated hostname selected above.
+   Leave **Disable TLS verification** off, **Match SNI to host** off,
+   and HTTP/2 to the origin off. For a private CA, **CA Pool** must point to
+   the trusted CA PEM inside the connector itself; if your connector can't
+   read it, use a publicly trusted certificate instead. Do not change any
+   other route or trust configuration.
+5. Test over the dedicated URL: `GET /healthz` should return HTTP 200 with
+   `{"status":"ok"}` (JSON whitespace is immaterial). The OAuth discovery
+   URLs use the dedicated origin. Anonymous `POST /mcp` should give an
+   authentication challenge (401); owner pages and token access should fail.
+   Do not connect an actual user or agent.
 
-This release is for disposable testing only. Never put real data or
-credentials in it. Do not open a host port or configure a router, reverse
-proxy or tunnel for this app. There is no supported backup restore of this
-test state. To stop, use the app's Stop button. If you no longer need its
-test data, uninstall the app.
+Use the installed app's full internal hostname; check the repository prefix in Supervisor. This assumes the connector is on the same
+Home Assistant app network. No real connector, Cloudflare route, or existing
+Home Assistant instance was tested.
+
+Rollback: remove only the dedicated route you created, disable
+`enable_staging_bridge`, and restart this app. The isolated loopback
+profile returns. The staging mode uses separate private state and keys;
+there is no supported raw backup/restore. Exclude this app from Home Assistant backups and keep copies of its private
+files out of host, volume and filesystem backups. No supported restore. To renew, replace only
+the dedicated leaf and chain files privately and restart this app.
+
+[Cloudflare Tunnel origin parameters](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/)
+· [Let's Encrypt DNS-01](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge)
+· [Home Assistant app's internal DNS name](https://contributors.home-assistant.io/apps/guides/repository/#the-repository-id)
+
+## Updating to 0.0.2
+
+Stop the app, select **Update**, then start it manually. On first start this
+version adds an empty table to the app's own local authorization database
+before the internal HTTPS listener starts. The app checks its existing private
+keys and state before changing that database. It does not change Home Assistant
+settings, open any route, or connect an agent. Existing permissions are not
+converted into wake permissions. If the new start does not show the readiness
+line, stop the app and keep its test state rather than copying in older databases.

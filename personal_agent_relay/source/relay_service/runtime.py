@@ -30,9 +30,11 @@ class EventHooks:
     destination: Callable[[str], CallbackTarget]
     verify: Callable[[CallbackTarget, PreparedPost], VerificationResponse]
     receive_eligible: Callable[[Agent], bool]
+    subscription_authority: Callable[[Agent, int], str | None] | None = None
 
     def __post_init__(self):
-        if not all(map(callable, (self.destination, self.verify, self.receive_eligible))):
+        if (not all(map(callable, (self.destination, self.verify, self.receive_eligible)))
+                or self.subscription_authority is not None and not callable(self.subscription_authority)):
             raise ConfigurationRejected("explicit verifier and durable event eligibility are required")
 
 
@@ -66,18 +68,39 @@ def _require_schema(path: Path, tables: frozenset[str]) -> bool:
 
 _OAUTH_SCHEMA = frozenset({"django_migrations", "django_session", "auth_user",
                            "oauth2_provider_application", "oauth2_provider_accesstoken",
-                           "oauth_spike_agentbinding", "owner_web_ownerprincipal"})
+                           "oauth_spike_agentbinding", "oauth_spike_receivewakeentitlement",
+                           "owner_web_ownerprincipal"})
 _RELAY_SCHEMA = frozenset({"relay_service_instance", "relaydir_owners",
                            "relayq_messages", "relaypush_jobs"})
 _EVENT_SCHEMA = frozenset({"relayevent_meta", "relayevent_subscriptions"})
 _OWNER_SCHEMA = frozenset({"relay_owner", "relay_owner_credential", "relay_owner_invite", "relay_owner_ceremony"})
 
 
-def _check_instance(config: Config) -> None:
-    proof = hmac.digest(config.queue_key, b"relay-staging-instance-v1\0"
+def _instance_proof(config: Config) -> bytes:
+    return hmac.digest(config.queue_key, b"relay-staging-instance-v1\0"
         + config.origin.encode("ascii") + b"\0"
         + hmac.digest(config.django_key, b"relay-staging-django-v1", "sha256")
         + hmac.digest(config.event_key, b"relay-staging-events-v1", "sha256"), "sha256")
+
+
+def require_existing_instance(config: Config) -> None:
+    """Authenticate previous app-owned state read-only before an additive upgrade."""
+    for p in (config.relay_db, config.event_db, config.owner_db, config.oauth_db):
+        _check_files(p, create=False)
+    previous_oauth = _OAUTH_SCHEMA - {"oauth_spike_receivewakeentitlement"}
+    if not (_require_schema(config.relay_db, _RELAY_SCHEMA)
+            and _require_schema(config.event_db, _EVENT_SCHEMA)
+            and _require_schema(config.owner_db, _OWNER_SCHEMA)
+            and _require_schema(config.oauth_db, previous_oauth)):
+        raise StartupRejected("existing staging state is incomplete")
+    with _readonly_db(config.relay_db) as db:
+        row = db.execute("SELECT seal FROM relay_service_instance WHERE version=1").fetchone()
+        if row is None or type(row[0]) is not bytes or not hmac.compare_digest(row[0], _instance_proof(config)):
+            raise StartupRejected("service identity does not match existing state")
+
+
+def _check_instance(config: Config) -> None:
+    proof = _instance_proof(config)
     with closing(sqlite3.connect(config.relay_db, isolation_level=None, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA synchronous=FULL")

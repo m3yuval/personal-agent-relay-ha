@@ -26,6 +26,7 @@ LOGIN_URL = "/owner/"
 RELAY_OWNER_ORIGIN = RELAY_ORIGIN
 RELAY_OWNER_SESSION_SECONDS = 3600
 RELAY_OAUTH_BINDING_POLICY = "relay_service.identity.current_binding_allowed"
+RELAY_RECEIVE_WAKE_ENTITLEMENTS = False  # Local readiness only; no agent links.
 # Verified owner projection only. No password, admin or fixture backend.
 AUTHENTICATION_BACKENDS = ["owner_web.backends.PasskeySessionBackend"]
 INSTALLED_APPS = [

@@ -96,12 +96,15 @@ def _parse(method, params):
 class EventRuntime:
     registry: DotSubscriptionRegistry = field(repr=False)
     verify: Callable[[CallbackTarget, PreparedPost], VerificationResponse] = field(repr=False)
+    subscription_authority: Callable[[Agent, int], str | None] | None = field(default=None, repr=False)
 
     def __post_init__(self):
-        if not isinstance(self.registry, DotSubscriptionRegistry) or not callable(self.verify):
+        if (not isinstance(self.registry, DotSubscriptionRegistry) or not callable(self.verify)
+                or self.subscription_authority is not None and not callable(self.subscription_authority)):
             raise ValueError("configured registry and proof transport required")
 
-    def call(self, method: str, actor: Agent, params: dict, current_receive_grant: Callable[[], bool]):
+    def call(self, method: str, actor: Agent, params: dict, current_receive_grant: Callable[[], bool],
+             *, access_pk: int | None = None):
         # No thread, network client, provider secrets, or default runtime is created here.
         if method == "events/list":
             if (params.keys() - {"_meta", "cursor"} or params.get("cursor") is not None
@@ -110,15 +113,24 @@ class EventRuntime:
             return _catalog()
         event, arguments, url, mode, secret, ttl = _parse(method, params)
         lost_grant = False
+        authority = ""
+        if method == "events/subscribe" and self.subscription_authority is not None:
+            authority = self.subscription_authority(actor, access_pk)
+            if not authority:
+                raise EventRPCError(-32024, "Forbidden")
+
+        def still_delegated():
+            return (current_receive_grant() and (not authority or
+                 self.subscription_authority(actor, access_pk) == authority))
 
         def checked_proof(target, request):
             nonlocal lost_grant
             # Re-authenticate before sending a challenge and before accepting its answer.
-            if not current_receive_grant():
+            if not still_delegated():
                 lost_grant = True
                 return VerificationResponse(0, b"")
             response = self.verify(target, request)
-            if not current_receive_grant():
+            if not still_delegated():
                 lost_grant = True
                 return VerificationResponse(0, b"")
             return response
@@ -132,7 +144,8 @@ class EventRuntime:
             if method != "events/subscribe":
                 raise _invalid()
             subscription = self.registry.subscribe(actor=actor, url=url, signing_secret=secret,
-                verify=checked_proof, event=event, arguments=arguments, cursor=None, mode=mode, ttl_ms=ttl)
+                verify=checked_proof, event=event, arguments=arguments, cursor=None, mode=mode,
+                ttl_ms=ttl, authority=authority)
         except (InvalidSubscription, InvalidCallback):
             raise _invalid() from None
         except SubscriptionUnavailable:
