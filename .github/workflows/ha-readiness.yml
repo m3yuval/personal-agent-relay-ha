@@ -138,7 +138,7 @@ jobs:
             docker rm -f "$name" >/dev/null 2>&1 || true
             docker image rm "$image" >/dev/null 2>&1 || true
           }
-          trap cleanup EXIT
+          trap 'rc=$?; if ((rc != 0)); then docker inspect -f "{{.State.Status}} exit={{.State.ExitCode}}" "$name" 2>/dev/null || true; docker logs "$name" 2>&1 | grep -E "^Relay local readiness (blocked|OK)" | tail -3 || true; fi; cleanup' EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
 
