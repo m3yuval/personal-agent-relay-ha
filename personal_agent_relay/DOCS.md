@@ -5,6 +5,41 @@ The default is unchanged: Start manually and look for
 By default the listener is reachable only inside this app's own container.
 No Home Assistant API, account, Cloudflare setup, or external URL is required.
 
+## Optional: public HTTPS with HTTP inside Home Assistant
+
+Use this probe only on a trusted Home Assistant app network. Cloudflare
+terminates HTTPS for the public URL; **the connection from cloudflared
+to Relay is plain HTTP and is not encrypted**. Relay does not publish a
+host port or enable Home Assistant Ingress. Other apps on the same network
+can reach this endpoint. Do not use it from a shared or untrusted network.
+
+1. Pick a new and dedicated public DNS hostname. In this app's
+   Configuration, set `staging_hostname` to that exact lowercase hostname
+   (no scheme, no port), turn on `enable_plaintext_probe`, and leave
+   `enable_staging_bridge` off. Restart this app. These options are mutually
+   exclusive; enabling both will block startup. No origin certificate,
+   key or container CA import is required for this HTTP option.
+2. In a separate Cloudflare route that you configure, set the public
+   hostname to the same dedicated name. Set the local service to
+   **HTTP** `http://<relay-app-internal-hostname>:8080` and the **HTTP
+   Host Header** to the dedicated public hostname. Keep HTTPS enabled
+   on Cloudflare's public route. Do not change any existing Home
+   Assistant routes. The internal app name is derived from the
+   installed app's full slug, as described below.
+3. The app log should show:
+   `Relay plaintext staging HTTP readiness OK; provider connections remain disabled.`
+   On the new **HTTPS** public URL, `GET /healthz` should give 200.
+   The two OAuth discovery URLs and anonymous `POST /mcp` challenge
+   work as in the HTTPS origin probe, and they describe only the
+   public HTTPS origin. Owner login, tokens, authenticated messaging and
+   provider callbacks remain blocked. **Do not send real credentials,
+   cookies or messages to the HTTP probe.** The probe never opens the
+   authorization or message databases.
+4. To roll back, remove only the new Cloudflare route you created, turn off
+   `enable_plaintext_probe`, and restart this app. The default remains its
+   private container-local HTTPS check. The verified HTTPS origin option
+   below is unchanged.
+
 ## Optional: test a dedicated HTTPS route
 
 This is an explicit, staging-only connectivity probe. It enables HTTPS on

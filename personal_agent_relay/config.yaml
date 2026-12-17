@@ -1,7 +1,7 @@
 name: Personal Agent Relay (local readiness)
 slug: personal_agent_relay
-version: "0.0.2"
-description: "Experimental. Runs the guarded Relay inside the app only. Opt-in HTTPS routing probe only; does not enable provider links."
+version: "0.0.3"
+description: "Experimental. Runs the guarded Relay inside the app only. Opt-in HTTP or HTTPS routing probe only; does not enable provider links."
 arch:
   - amd64
   - aarch64
@@ -31,8 +31,11 @@ map:
     read_only: true
 options:
   enable_staging_bridge: false
+  enable_plaintext_probe: false
   staging_hostname: ""
 schema:
   enable_staging_bridge: bool
+  enable_plaintext_probe: bool
   staging_hostname: str
+
 

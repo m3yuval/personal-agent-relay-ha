@@ -23,17 +23,20 @@ def parse_options(raw):
     if raw.lstrip()[:1] != b"{":
         raise ValueError("invalid Relay staging options")
     options = dict(pairs)
-    if len(options) != len(pairs) or set(options) - {"enable_staging_bridge", "staging_hostname"}:
+    if len(options) != len(pairs) or set(options) - {"enable_staging_bridge", "enable_plaintext_probe", "staging_hostname"}:
         raise ValueError("invalid Relay staging options")
     enabled = options.get("enable_staging_bridge", False)
+    plaintext = options.get("enable_plaintext_probe", False)
     name = options.get("staging_hostname", "")
-    if type(enabled) is not bool or type(name) is not str:
+    if type(enabled) is not bool or type(plaintext) is not bool or type(name) is not str:
         raise ValueError("invalid Relay staging options")
-    if not enabled:
-        return None
+    if enabled and plaintext:
+        raise ValueError("choose one Relay bridge transport")
+    if not (enabled or plaintext):
+        return "local", None
     if len(name) > 253 or not HOSTNAME.fullmatch(name) or name == "relay.readiness.test":
         raise ValueError("invalid Relay staging hostname")
-    return name
+    return ("http" if plaintext else "https"), name
 
 
 def read_staging_options():
@@ -43,7 +46,7 @@ def read_staging_options():
     except FileNotFoundError:
         if os.path.lexists(path):
             raise
-        return None
+        return "local", None
     with os.fdopen(fd, "rb") as source:
         mode = os.fstat(source.fileno())
         if (not stat.S_ISREG(mode.st_mode) or mode.st_uid != 0 or mode.st_nlink != 1
@@ -129,35 +132,40 @@ if __name__ == "__main__":
         os.umask(0o077)
         lock_privileges()
         try:
-            hostname = read_staging_options()
+            profile, hostname = read_staging_options()
         except (OSError, ValueError, TypeError, RecursionError):
             print("Relay readiness blocked: STAGING_OPTIONS_INVALID.", file=sys.stderr)
             raise SystemExit(1)
         descriptors = []
-        if hostname:
+        if profile == "https":
             try:
                 descriptors = bridge_pem_descriptors()
             except (OSError, ValueError):
                 print("Relay readiness blocked: ORIGIN_TLS_FILES_REQUIRED.", file=sys.stderr)
                 raise SystemExit(1)
-        prepare_directories(bridge=bool(hostname))
+        if profile != "http":
+            prepare_directories(bridge=profile == "https")
         os.setgroups([])
         os.setgid(GID)
         os.setuid(UID)
         if os.getresuid() != (UID,) * 3 or os.getresgid() != (GID,) * 3 or os.getgroups():
             raise RuntimeError
-        if not os.access(DATA, os.X_OK):
+        if profile != "http" and not os.access(DATA, os.X_OK):
             print("Relay local readiness blocked: DATA_NOT_TRAVERSABLE.", file=sys.stderr)
             raise SystemExit(1)
         # Re-exec with a minimal environment. No Supervisor token or host-backed
         # config is available to Django, and ordinary Python flags ignore user site.
         env = {"PATH": "/opt/venv/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
-        if hostname:
+        if profile == "http":
+            env["RELAY_PLAINTEXT_HOSTNAME"] = hostname
+            os.execve(sys.executable, [sys.executable, "-I", "-B", "-u", "/opt/relay/http_probe.py"], env)
+        if profile == "https":
             env["RELAY_BRIDGE_HOSTNAME"] = hostname
             env["RELAY_BRIDGE_PEM_FDS"] = ",".join(map(str, descriptors))
         os.execve(sys.executable, [sys.executable, "-I", "-B", "-u", "/opt/relay/launcher.py"], env)
     except Exception:
         print("Relay local readiness blocked before startup; no listener started.", file=sys.stderr)
         raise SystemExit(1)
+
 
 

@@ -10,7 +10,8 @@ FROM docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2c
 LABEL io.hass.type="addon"
 WORKDIR /opt/relay
 COPY --from=deps /opt/venv /opt/venv
-COPY bootstrap.py launcher.py /opt/relay/
+COPY bootstrap.py launcher.py http_probe.py /opt/relay/
 COPY source/ /opt/relay/source/
-RUN test -f /opt/relay/source/relay_service/application.py
+RUN test -f /opt/relay/source/relay_service/application.py && test -f /opt/relay/http_probe.py
 ENTRYPOINT ["/opt/venv/bin/python", "-I", "-B", "-u", "/opt/relay/bootstrap.py"]
+

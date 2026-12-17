@@ -1,6 +1,8 @@
 **
 !bootstrap.py
 !launcher.py
+!http_probe.py
 !requirements.lock.txt
 !source/
 !source/**
+
