@@ -139,11 +139,13 @@ jobs:
           set -Eeuo pipefail
           name="relay-readiness-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${STORE_ARCH}"
           image="${name}:local"
+          data="${name}-state"
           cleanup() {
             docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$data" >/dev/null 2>&1 || true
             docker image rm "$image" >/dev/null 2>&1 || true
           }
-          trap cleanup EXIT
+          trap 'rc=$?; if ((rc != 0)); then docker inspect -f "{{.State.Status}} exit={{.State.ExitCode}}" "$name" 2>/dev/null || true; docker logs "$name" 2>&1 | grep -E "^Relay local readiness " | tail -3 || true; fi; cleanup' EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
 
@@ -154,11 +156,12 @@ jobs:
             .[0] | .Os == "linux" and .Architecture == $arch and
             ((.Config.ExposedPorts // {}) | length == 0)
           ' >/dev/null
+          docker volume create "$data" >/dev/null
           docker run --detach --pull=never --name "$name" \
             --platform "linux/$STORE_ARCH" --network none --read-only \
             --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
             --security-opt=no-new-privileges=true --pids-limit 64 --memory 512m \
-            --tmpfs /data:rw,noexec,nosuid,nodev,mode=0755,size=64m \
+            --mount "type=volume,source=$data,target=/data" \
             --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m \
             "$image" >/dev/null
           docker inspect "$name" | jq -e '
@@ -187,6 +190,12 @@ jobs:
             END {exit !(u && g && gr && c && p && n)}
           ' /proc/1/status
 
+          key_proof() {
+            docker exec --user 65532:65532 "$name" /opt/venv/bin/python -I -c 'from hashlib import sha256; from pathlib import Path; k=Path("/data/relay-keys"); print(sha256(b"".join((k/n).read_bytes() for n in ("queue.key","events.key","django.key"))).hexdigest())'
+          }
+          before="$(key_proof)"
+          [[ "$before" =~ ^[0-9a-f]{64}$ ]]
+
           # Uvicorn may re-raise SIGTERM after graceful cleanup; do not accept
           # SIGKILL (137), OOM, or a launcher failure as a valid stop.
           docker stop --time=10 "$name" >/dev/null
@@ -194,6 +203,30 @@ jobs:
             .[0].State | .Running == false and .OOMKilled == false and (.ExitCode == 0 or .ExitCode == 143)
           ' >/dev/null
           docker rm "$name" >/dev/null
+          # Supervisor uses an init process with init: true. On the second
+          # start reuse only this run's isolated volume and verify that the
+          # existing state is readable and the app did not rotate its keys.
+          docker run --detach --init --pull=never --name "$name" \
+            --platform "linux/$STORE_ARCH" --network none --read-only \
+            --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID --cap-add KILL \
+            --security-opt=no-new-privileges=true --pids-limit 64 --memory 512m \
+            --mount "type=volume,source=$data,target=/data" \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m \
+            "$image" >/dev/null
+          for _ in {1..60}; do
+            [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == true ]] || break
+            if docker logs "$name" 2>&1 | grep -Fx "$ready" >/dev/null; then break; fi
+            sleep 1
+          done
+          [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == true ]]
+          docker logs "$name" 2>&1 | grep -Fx "$ready"
+          [[ "$(key_proof)" == "$before" ]]
+          docker stop --time=10 "$name" >/dev/null
+          docker inspect "$name" | jq -e '
+            .[0].State | .Running == false and .OOMKilled == false and (.ExitCode == 0 or .ExitCode == 143)
+          ' >/dev/null
+          docker rm "$name" >/dev/null
+          docker volume rm "$data" >/dev/null
           docker image rm "$image" >/dev/null
           if docker container inspect "$name" >/dev/null 2>&1 ||
              docker image inspect "$image" >/dev/null 2>&1; then

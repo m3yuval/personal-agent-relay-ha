@@ -11,5 +11,6 @@ LABEL io.hass.type="addon"
 WORKDIR /opt/relay
 COPY --from=deps /opt/venv /opt/venv
 COPY bootstrap.py launcher.py /opt/relay/
-COPY source/ /opt/relay/
+COPY source/ /opt/relay/source/
+RUN test -f /opt/relay/source/relay_service/application.py
 ENTRYPOINT ["/opt/venv/bin/python", "-I", "-B", "-u", "/opt/relay/bootstrap.py"]
