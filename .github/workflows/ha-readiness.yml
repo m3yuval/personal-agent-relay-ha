@@ -140,7 +140,7 @@ jobs:
             docker volume rm "$data" >/dev/null 2>&1 || true
             docker image rm "$image" >/dev/null 2>&1 || true
           }
-          trap 'rc=$?; if ((rc != 0)); then docker inspect -f "{{.State.Status}} exit={{.State.ExitCode}}" "$name" 2>/dev/null || true; docker logs "$name" 2>&1 | grep -E "^Relay local readiness (blocked|OK)" | tail -3 || true; fi; cleanup' EXIT
+          trap 'rc=$?; if ((rc != 0)); then docker inspect -f "{{.State.Status}} exit={{.State.ExitCode}}" "$name" 2>/dev/null || true; docker logs "$name" 2>&1 | grep -E "^Relay local readiness " | tail -3 || true; fi; cleanup' EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
 
@@ -203,7 +203,7 @@ jobs:
           # existing state is readable and the app did not rotate its keys.
           docker run --detach --init --pull=never --name "$name" \
             --platform "linux/$STORE_ARCH" --network none --read-only \
-            --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+            --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID --cap-add KILL \
             --security-opt=no-new-privileges=true --pids-limit 64 --memory 512m \
             --mount "type=volume,source=$data,target=/data" \
             --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m \
