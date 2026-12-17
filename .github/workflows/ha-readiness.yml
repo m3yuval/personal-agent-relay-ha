@@ -93,9 +93,9 @@ jobs:
                   line) for line in lines):
               raise SystemExit("Remove or digest-pin the Dockerfile frontend")
           if not all(ex in dockerfile for ex in ("--only-binary=:all:", "--require-hashes",
-                                              "pip check", "requirements-frozen.txt")):
+                                              "pip check", "requirements.lock.txt")):
               raise SystemExit("Require Python binary wheels, reviewed hashes and pip check")
-          lock = (app / "requirements-frozen.txt").read_text("ascii").replace("\\\n", " ")
+          lock = (app / "requirements.lock.txt").read_text("ascii").replace("\\\n", " ")
           package = re.compile(r"([A-Za-z0-9_.-]+)==[A-Za-z0-9.!+-]+(?:\s+--hash=sha256:[0-9a-f]{64})+")
           names = set()
           for raw in lock.splitlines():
