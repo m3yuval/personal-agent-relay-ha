@@ -20,12 +20,14 @@ def prepare_directories():
             fresh = False
         else:
             fresh = True
-        fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        flags = os.O_RDONLY if fresh else os.O_PATH
+        fd = os.open(path, flags | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             if fresh:
                 os.fchown(fd, UID, GID)
             st = os.fstat(fd)
-            if st.st_uid != UID or st.st_gid != GID or stat.S_IMODE(st.st_mode) != 0o700:
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != UID or st.st_gid != GID
+                    or stat.S_IMODE(st.st_mode) != 0o700):
                 raise RuntimeError
         finally:
             os.close(fd)
