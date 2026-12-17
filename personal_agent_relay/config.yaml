@@ -1,6 +1,6 @@
 name: Personal Agent Relay (local readiness)
 slug: personal_agent_relay
-version: "0.0.3"
+version: "0.0.4"
 description: "Experimental. Runs the guarded Relay inside the app only. Opt-in HTTP or HTTPS routing probe only; does not enable provider links."
 arch:
   - amd64
@@ -17,6 +17,10 @@ host_pid: false
 host_ipc: false
 host_uts: false
 ingress: false
+ports:
+  8080/tcp: null
+ports_description:
+  8080/tcp: Optional HTTP staging probe on a trusted local network
 full_access: false
 homeassistant_api: false
 hassio_api: false

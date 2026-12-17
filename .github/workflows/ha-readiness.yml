@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, ci/relay-ha-0.0.2, ci/relay-ha-0.0.3]
+    branches: [main, ci/relay-ha-0.0.2, ci/relay-ha-0.0.3, ci/relay-ha-0.0.4]
   workflow_dispatch:
 
 # This repository is public. Stock HTTPS git fetch is anonymous and the
@@ -117,11 +117,14 @@ jobs:
             ((keys - ["apparmor","arch","auth_api","backup","backup_exclude","boot",
               "description","docker_api","full_access","hassio_api","homeassistant_api",
               "host_ipc","host_network","host_pid","host_uts","ingress","init","map","name",
-              "options","schema","slug","stage","startup","supervisor_api_tcp",
+              "options","ports","ports_description","schema","slug","stage","startup","supervisor_api_tcp",
               "timeout","tmpfs","version"]) == []) and
             .options == {"enable_staging_bridge":false,"enable_plaintext_probe":false,"staging_hostname":""} and
             .schema == {"enable_staging_bridge":"bool","enable_plaintext_probe":"bool","staging_hostname":"str"} and
             .map == [{"type":"app_config","read_only":true}] and
+            .ports == {"8080/tcp":null} and
+            .ports_description == {"8080/tcp":"Optional HTTP staging probe on a trusted local network"} and
+            .version == "0.0.4" and
             .supervisor_api_tcp == false and
             .slug == "personal_agent_relay" and (.arch | sort) == ["aarch64","amd64"] and
             .boot == "manual_only" and .stage == "experimental" and
@@ -271,6 +274,26 @@ jobs:
           with socket.socket() as probe:
               assert probe.connect_ex(("127.0.0.1", 8443)) != 0
           PY
+          docker exec "$name" /bin/sh -ec 'test "$(ls -A /data)" = options.json'
+          # Real bridge socket and opt-in mapping on the runner's loopback only.
+          docker rm -f "$name" >/dev/null
+          docker run --detach --init --pull=never --name "$name" \
+            --platform "linux/$STORE_ARCH" --network bridge --publish 127.0.0.1::8080/tcp --read-only \
+            --cap-drop ALL --cap-add SETGID --cap-add SETUID --cap-add KILL \
+            --security-opt=no-new-privileges=true --pids-limit 64 --memory 512m \
+            --mount "type=volume,source=$data,target=/data" "$image" >/dev/null
+          for _ in {1..20}; do
+            [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == true ]] || break
+            if docker logs "$name" 2>&1 | grep -Fx "$http_ready" >/dev/null; then break; fi
+            sleep 1
+          done
+          docker logs "$name" 2>&1 | grep -Fx "$http_ready"
+          mapped="$(docker port "$name" 8080/tcp)"
+          [[ "$mapped" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          curl --silent --show-error --fail --noproxy '*' --max-time 3 \
+            -H 'Host: relay.probe.test' "http://$mapped/healthz" |
+            jq -e '. == {"status":"ok"}' >/dev/null
+          [[ "$(curl --silent --show-error --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code}' "http://$mapped/healthz")" != "200" ]]
           docker exec "$name" /bin/sh -ec 'test "$(ls -A /data)" = options.json'
           docker stop --time=10 "$name" >/dev/null
           docker inspect "$name" | jq -e '

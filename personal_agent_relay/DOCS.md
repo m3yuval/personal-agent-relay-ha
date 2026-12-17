@@ -9,8 +9,8 @@ No Home Assistant API, account, Cloudflare setup, or external URL is required.
 
 Use this probe only on a trusted Home Assistant app network. Cloudflare
 terminates HTTPS for the public URL; **the connection from cloudflared
-to Relay is plain HTTP and is not encrypted**. Relay does not publish a
-host port or enable Home Assistant Ingress. Other apps on the same network
+to Relay is plain HTTP and is not encrypted**. The host port is off by default, and Relay does not enable Home Assistant
+Ingress. Other apps on the same network
 can reach this endpoint. Do not use it from a shared or untrusted network.
 
 1. Pick a new and dedicated public DNS hostname. In this app's
@@ -39,6 +39,25 @@ can reach this endpoint. Do not use it from a shared or untrusted network.
    `enable_plaintext_probe`, and restart this app. The default remains its
    private container-local HTTPS check. The verified HTTPS origin option
    below is unchanged.
+
+## Optional: test from your trusted local network
+
+Use the HTTP probe settings above, then set `8080` for the app's
+`8080/tcp` entry under **Configuration → Network**, save, and restart
+only this app. A blank port keeps host mapping disabled. The mapping is
+not a firewall rule: make sure your router/firewall does not allow
+Internet access to this port, including IPv6. Do not add port forwarding.
+
+Run this from a device on the trusted LAN, replacing both placeholders
+(`RELAY_HOSTNAME` is the value of `staging_hostname`):
+
+```sh
+curl --noproxy '*' --fail -H 'Host: RELAY_HOSTNAME' http://HA_LAN_IP:8080/healthz
+```
+
+Expect `{"status":"ok"}`. The configured host header is still required,
+and the probe does not accept real credentials or messages. To undo the
+mapping, clear the host port, save, and restart this app.
 
 ## Optional: test a dedicated HTTPS route
 

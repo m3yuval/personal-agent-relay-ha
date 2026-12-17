@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+- Adds an opt-in host mapping for the HTTP staging probe on port 8080. Off by default.
+- No changes to credentials, agent connections, or routing behavior.
+
 ## 0.0.3
 - Adds a separately selected HTTP origin probe (port 8080) with the same staging responses as HTTPS.
 - Default container-local HTTPS and the optional verified HTTPS origin remain unchanged.
