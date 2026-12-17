@@ -117,7 +117,7 @@ jobs:
             ((keys - ["apparmor","arch","auth_api","backup","backup_exclude","boot",
               "description","docker_api","full_access","hassio_api","homeassistant_api",
               "host_ipc","host_network","host_pid","host_uts","ingress","init","name",
-              "slug","stage","startup","timeout","tmpfs","version"]) == []) and
+              "slug","stage","startup","supervisor_api_tcp","timeout","tmpfs","version"]) == []) and
             .slug == "personal_agent_relay" and (.arch | sort) == ["aarch64","amd64"] and
             .boot == "manual_only" and .stage == "experimental" and
             .backup == "cold" and .backup_exclude == ["*"] and
@@ -125,7 +125,7 @@ jobs:
             .host_network == false and .host_pid == false and .host_uts == false and
             .host_ipc == false and .ingress == false and .docker_api == false and
             .hassio_api == false and .homeassistant_api == false and .auth_api == false and
-            .full_access == false
+            .full_access == false and .supervisor_api_tcp == false
           ' >/dev/null
 
       - name: Build disposable image and check container-local readiness

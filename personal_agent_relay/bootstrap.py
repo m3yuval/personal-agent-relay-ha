@@ -1,4 +1,5 @@
 """Trusted HA bootstrap; touches only this app's /data and drops root before imports."""
+import ctypes
 import os
 from pathlib import Path
 import stat
@@ -6,6 +7,15 @@ import sys
 
 DATA = Path("/data")
 UID = GID = 65532
+
+
+def lock_privileges():
+    libc = ctypes.CDLL(None, use_errno=True)
+    prctl = libc.prctl
+    prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    prctl.restype = ctypes.c_int
+    if prctl(38, 1, 0, 0, 0) != 0 or prctl(39, 0, 0, 0, 0) != 1:
+        raise RuntimeError
 
 
 def prepare_directories():
@@ -38,12 +48,16 @@ if __name__ == "__main__":
         if os.geteuid() != 0 or len(sys.argv) != 1:
             raise RuntimeError
         os.umask(0o077)
+        lock_privileges()
         prepare_directories()
         os.setgroups([])
         os.setgid(GID)
         os.setuid(UID)
         if os.getresuid() != (UID,) * 3 or os.getresgid() != (GID,) * 3 or os.getgroups():
             raise RuntimeError
+        if not os.access(DATA, os.X_OK):
+            print("Relay local readiness blocked: DATA_NOT_TRAVERSABLE.", file=sys.stderr)
+            raise SystemExit(1)
         # Re-exec with a minimal environment. No Supervisor token or host-backed
         # config is available to Django, and ordinary Python flags ignore user site.
         os.execve(sys.executable,

@@ -20,6 +20,7 @@ ingress: false
 full_access: false
 homeassistant_api: false
 hassio_api: false
+supervisor_api_tcp: false
 auth_api: false
 docker_api: false
 backup: cold
